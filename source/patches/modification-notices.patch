@@ -1,0 +1,40 @@
+--- a/sys/v4l2/gstv4l2.c
++++ b/sys/v4l2/gstv4l2.c
+@@ -1,5 +1,5 @@
+ /* GStreamer
+- *
++ * Modified by GROTAXE, 2026-12-08 (notice added 2026-12-09): Linlon MVX H.264 decoder registration compatibility.
+  * Copyright (C) 2001-2002 Ronald Bultje <rbultje@ronald.bitfreak.net>
+  *               2006 Edgard Lima <edgard.lima@gmail.com>
+  *
+--- a/sys/v4l2/gstv4l2bufferpool.c
++++ b/sys/v4l2/gstv4l2bufferpool.c
+@@ -1,5 +1,5 @@
+ /* GStreamer
+- *
++ * Modified by GROTAXE, 2026-12-08 (notice added 2026-12-09): Linlon MVX empty CAPTURE buffer handling.
+  * Copyright (C) 2001-2002 Ronald Bultje <rbultje@ronald.bitfreak.net>
+  *               2006 Edgard Lima <edgard.lima@gmail.com>
+  *               2009 Texas Instruments, Inc - http://www.ti.com/
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -1,7 +1,7 @@
+ /*
+  * Copyright (C) 2014 Collabora Ltd.
+  *     Author: Nicolas Dufresne <nicolas.dufresne@collabora.com>
+- *
++ * Modified by GROTAXE, 2026-12-08 (notice added 2026-12-09): Linlon MVX format transitions and session lifecycle.
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+  * License as published by the Free Software Foundation; either
+--- a/sys/v4l2/gstv4l2videodec.h
++++ b/sys/v4l2/gstv4l2videodec.h
+@@ -1,7 +1,7 @@
+ /*
+  * Copyright (C) 2014 Collabora Ltd.
+  *     Author: Nicolas Dufresne <nicolas.dufresne@collabora.co.uk>
+- *
++ * Modified by GROTAXE, 2026-12-08 (notice added 2026-12-09): Linlon MVX decoder state management.
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Library General Public
+  * License as published by the Free Software Foundation; either

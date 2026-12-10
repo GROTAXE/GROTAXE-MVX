@@ -1,0 +1,47 @@
+--- a/sys/v4l2/gstv4l2.c
++++ b/sys/v4l2/gstv4l2.c
+@@ -178,6 +178,44 @@
+         gst_v4l2_probe_template_caps (it->device_path, video_fd,
+             V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE));
+ 
++
++    /*
++     * GROTAXE MVX Compatibility Layer
++     * Experimental H.264 decoder registration.
++     *
++     * Linlon MVX exposes compressed and raw formats
++     * on both V4L2 queues.
++     * Restrict advertised decoder caps for MVX only.
++     */
++    if (g_strcmp0 ((const gchar *) vcap.driver, "mvx") == 0) {
++      GstCaps *input_filter;
++      GstCaps *output_filter;
++      GstCaps *filtered_sink;
++      GstCaps *filtered_src;
++
++      input_filter = gst_caps_from_string (
++          "video/x-h264, stream-format=(string)byte-stream");
++      output_filter = gst_caps_from_string (
++          "video/x-raw, format=(string)NV12");
++
++      filtered_sink = gst_caps_intersect (
++          sink_caps, input_filter);
++      filtered_src = gst_caps_intersect (
++          src_caps, output_filter);
++
++      gst_caps_unref (input_filter);
++      gst_caps_unref (output_filter);
++      gst_caps_unref (sink_caps);
++      gst_caps_unref (src_caps);
++
++      sink_caps = filtered_sink;
++      src_caps = filtered_src;
++
++      GST_INFO ("GROTAXE MVX: H264 decoder compatibility");
++      GST_INFO ("MVX input caps: %" GST_PTR_FORMAT, sink_caps);
++      GST_INFO ("MVX output caps: %" GST_PTR_FORMAT, src_caps);
++    }
++
+     /* Skip devices without any supported formats */
+     if (gst_caps_is_empty (sink_caps) || gst_caps_is_empty (src_caps)) {
+       gst_caps_unref (sink_caps);

@@ -1,0 +1,21 @@
+GROTAXE MVX — Licensing Overview
+
+GROTAXE MVX is a multi-license open-source project.
+
+Original GROTAXE components are licensed under the MIT License.
+
+Copyright (c) 2026 GROTAXE.
+
+See LICENSES/MIT.txt.
+
+The GStreamer-derived plugin, modified source files and
+compatibility patches retain the applicable original GNU
+Library/Lesser General Public License terms.
+
+See LICENSES/LGPL-2.1.txt and the original source notices.
+
+Third-party components retain their respective licenses.
+Original attribution and copyright notices are preserved
+in third-party/gstreamer/.
+
+This overview does not relicense third-party code.

@@ -1,0 +1,30 @@
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -995,6 +995,27 @@
+ 
+     if (!gst_buffer_pool_set_active (pool, TRUE))
+       goto activate_failed;
++
++    /*
++     * GROTAXE MVX compatibility quirk:
++     * Rearm initial CAPTURE handling when a new OUTPUT
++     * pool starts and CAPTURE is not active.
++     *
++     * Preserve standard drain handling for SOURCE_CHANGE
++     * events occurring within an active format epoch.
++     */
++    if (!GST_V4L2_IS_ACTIVE (self->v4l2capture) &&
++        g_strcmp0 ((const gchar *)
++            self->v4l2output->vcap.driver, "mvx") == 0 &&
++        self->v4l2output->fmtdesc &&
++        self->v4l2output->fmtdesc->pixelformat ==
++            V4L2_PIX_FMT_H264) {
++
++      self->mvx_initial_phase_done = FALSE;
++
++      GST_INFO_OBJECT (self,
++          "GROTAXE MVX: new format epoch");
++    }
+ 
+     GST_VIDEO_DECODER_STREAM_UNLOCK (decoder);
+     GST_LOG_OBJECT (decoder, "Passing buffer with system frame number %u",

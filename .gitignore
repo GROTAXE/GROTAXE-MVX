@@ -1,0 +1,46 @@
+# Build artifacts
+build/
+artifacts/
+dist/
+*.o
+*.so
+*.so.*
+*.a
+
+# Release archives
+*.tar.gz
+*.tar.xz
+*.tar.bz2
+*.zip
+
+# Runtime caches and logs
+.cache/
+*.log
+registry*.bin
+__pycache__/
+*.pyc
+
+# Raw test data
+*.raw
+*.nv12
+*.yuv
+
+# Local environment and credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+.ssh/
+.aws/
+.gnupg/
+
+# Local tools and editors
+.vscode/
+.idea/
+.DS_Store
+*.swp
+*~

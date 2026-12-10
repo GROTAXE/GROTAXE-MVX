@@ -1,0 +1,67 @@
+--- a/sys/v4l2/gstv4l2videodec.h
++++ b/sys/v4l2/gstv4l2videodec.h
+@@ -66,6 +66,7 @@
+   /* Source Change Events */
+   gboolean wait_for_source_change;
+   gboolean draining;
++  gboolean mvx_initial_phase_done;
+ 
+   /* Capabilities */
+   gboolean supports_source_change;
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -186,6 +186,7 @@
+   GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
+ 
+   GST_DEBUG_OBJECT (self, "Starting");
++  self->mvx_initial_phase_done = FALSE;
+ 
+   gst_v4l2_object_unlock (self->v4l2output);
+   g_atomic_int_set (&self->active, TRUE);
+@@ -844,6 +845,7 @@
+       gst_video_codec_frame_unref (oldest_frame);
+ 
+     frame->duration = self->v4l2capture->duration;
++    self->mvx_initial_phase_done = TRUE;
+     frame->output_buffer = buffer;
+     buffer = NULL;
+     ret = gst_video_decoder_finish_frame (decoder, frame);
+@@ -860,6 +862,38 @@
+ beach:
+   if (ret == GST_V4L2_FLOW_RESOLUTION_CHANGE) {
+     GST_VIDEO_DECODER_STREAM_LOCK (decoder);
++
++    /*
++     * GROTAXE MVX experimental initial capture reset.
++     * Do not wait for LAST_BUFFER during the initial
++     * source-change event on the Linlon H264 decoder.
++     */
++    if (!self->mvx_initial_phase_done &&
++        GST_V4L2_IS_ACTIVE (self->v4l2capture) &&
++        g_strcmp0 ((const gchar *)
++            self->v4l2output->vcap.driver, "mvx") == 0 &&
++        self->v4l2output->fmtdesc &&
++        self->v4l2output->fmtdesc->pixelformat ==
++            V4L2_PIX_FMT_H264) {
++
++      GST_INFO_OBJECT (self,
++          "GROTAXE MVX: initial CAPTURE reset");
++
++      self->mvx_initial_phase_done = TRUE;
++      self->draining = FALSE;
++
++      gst_buffer_replace (&buffer, NULL);
++
++      gst_v4l2_object_stop (self->v4l2capture);
++      gst_v4l2_object_unlock_stop (self->v4l2capture);
++
++      GST_INFO_OBJECT (self,
++          "GROTAXE MVX: CAPTURE reset requested");
++
++      GST_VIDEO_DECODER_STREAM_UNLOCK (decoder);
++      return;
++    }
++
+     self->draining = TRUE;
+     GST_VIDEO_DECODER_STREAM_UNLOCK (decoder);
+     GST_INFO_OBJECT (decoder, "Received resolution change");

@@ -1,0 +1,163 @@
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -256,6 +256,110 @@
+   return ret;
+ }
+ 
++/*
++ * GROTAXE MVX experimental session ownership guard.
++ *
++ * Count open descriptors referring to the same character device.
++ * Do not forcibly close descriptors belonging to other objects.
++ */
++static gint
++mvx_count_device_fds (const gchar * device)
++{
++  struct stat target;
++  GDir *dir;
++  const gchar *name;
++  gint count = 0;
++
++  if (stat (device, &target) != 0 ||
++      !S_ISCHR (target.st_mode))
++    return -1;
++
++  dir = g_dir_open ("/proc/self/fd", 0, NULL);
++  if (!dir)
++    return -1;
++
++  while ((name = g_dir_read_name (dir)) != NULL) {
++    struct stat current;
++    gchar *path = g_build_filename ("/proc/self/fd", name, NULL);
++
++    if (stat (path, &current) == 0) {
++      if (S_ISCHR (current.st_mode) &&
++          current.st_rdev == target.st_rdev)
++        count++;
++    } else if (errno != ENOENT) {
++      count = -1;
++      g_free (path);
++      break;
++    }
++
++    g_free (path);
++  }
++
++  g_dir_close (dir);
++  return count;
++}
++
++static gboolean
++mvx_reopen_session (GstVideoDecoder * decoder)
++{
++  GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
++  gint count;
++
++  if (GST_V4L2_IS_ACTIVE (self->v4l2output) ||
++      GST_V4L2_IS_ACTIVE (self->v4l2capture) ||
++      gst_pad_get_task_state (decoder->srcpad) != GST_TASK_STOPPED) {
++    GST_ERROR_OBJECT (self,
++        "GROTAXE MVX: session reset refused, queues or task active");
++    return FALSE;
++  }
++
++  count = mvx_count_device_fds (self->v4l2output->videodev);
++
++  GST_INFO_OBJECT (self,
++      "GROTAXE MVX: descriptors before session close: %d", count);
++
++  if (count != 2) {
++    GST_ERROR_OBJECT (self,
++        "GROTAXE MVX: session reset refused, unexpected FD ownership");
++    return FALSE;
++  }
++
++  GST_INFO_OBJECT (self,
++      "GROTAXE MVX: closing previous hardware session");
++
++  if (!gst_v4l2_video_dec_close (decoder))
++    return FALSE;
++
++  count = mvx_count_device_fds (self->v4l2output->videodev);
++
++  GST_INFO_OBJECT (self,
++      "GROTAXE MVX: descriptors after session close: %d", count);
++
++  if (count != 0 ||
++      GST_V4L2_IS_OPEN (self->v4l2output) ||
++      GST_V4L2_IS_OPEN (self->v4l2capture)) {
++    GST_ERROR_OBJECT (self,
++        "GROTAXE MVX: old hardware session not fully released");
++    return FALSE;
++  }
++
++  if (!gst_v4l2_video_dec_open (decoder))
++    return FALSE;
++
++  gst_v4l2_object_unlock_stop (self->v4l2output);
++  gst_v4l2_object_unlock_stop (self->v4l2capture);
++
++  self->draining = FALSE;
++  self->wait_for_source_change = FALSE;
++  self->mvx_initial_phase_done = FALSE;
++  self->output_flow = GST_FLOW_OK;
++
++  GST_INFO_OBJECT (self,
++      "GROTAXE MVX: hardware session reopened");
++
++  return TRUE;
++}
++
+ static gboolean
+ gst_v4l2_video_dec_set_format (GstVideoDecoder * decoder,
+     GstVideoCodecState * state)
+@@ -269,6 +373,14 @@
+   GST_DEBUG_OBJECT (self, "Setting format: %" GST_PTR_FORMAT, state->caps);
+ 
+   if (self->input_state && !dyn_resolution) {
++    gboolean mvx_reopen =
++        g_strcmp0 ((const gchar *)
++            self->v4l2output->vcap.driver, "mvx") == 0 &&
++        self->v4l2output->fmtdesc &&
++        self->v4l2output->fmtdesc->pixelformat ==
++            V4L2_PIX_FMT_H264;
++    GstFlowReturn drain_ret;
++
+     if (compatible_caps (self, state->caps)) {
+       GST_DEBUG_OBJECT (self, "Compatible caps");
+       goto done;
+@@ -276,7 +388,22 @@
+     gst_video_codec_state_unref (self->input_state);
+     self->input_state = NULL;
+ 
+-    gst_v4l2_video_dec_finish (decoder);
++    if (mvx_reopen &&
++        (self->v4l2output->mode != GST_V4L2_IO_MMAP ||
++         self->v4l2capture->mode != GST_V4L2_IO_MMAP)) {
++      GST_ERROR_OBJECT (self,
++          "GROTAXE MVX: session reset requires MMAP queues");
++      return FALSE;
++    }
++
++    drain_ret = gst_v4l2_video_dec_finish (decoder);
++
++    if (mvx_reopen && drain_ret != GST_FLOW_OK) {
++      GST_ERROR_OBJECT (self,
++          "GROTAXE MVX: session reset refused after failed drain");
++      return FALSE;
++    }
++
+     gst_v4l2_object_stop (self->v4l2output);
+ 
+     /* The renegotiation flow don't blend with the base class flow. To properly
+@@ -303,6 +430,10 @@
+     }
+ 
+     gst_v4l2_object_stop (self->v4l2capture);
++
++    if (mvx_reopen && !mvx_reopen_session (decoder))
++      return FALSE;
++
+     self->output_flow = GST_FLOW_OK;
+   }
+ 

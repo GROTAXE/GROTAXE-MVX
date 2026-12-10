@@ -1,0 +1,4 @@
+Test	Frames	Bytes	Transitions	Status
+baseline	60	22118400	0	PASS
+high-b	60	186624000	0	PASS
+dynamic	180	352512000	2	PASS

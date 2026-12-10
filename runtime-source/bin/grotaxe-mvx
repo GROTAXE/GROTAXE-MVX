@@ -1,0 +1,464 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 GROTAXE
+# GROTAXE MVX
+# RISC-V Hardware Decoder Compatibility Layer
+
+set -euo pipefail
+
+VERSION=0.1.0
+GST_VERSION=1.24.2
+EXPECTED_SHA=417c54a0b3796c95d938b650abbba871681f7a5f19380188fdff8ef7a7128b40
+
+SELF=$(realpath -- "${BASH_SOURCE[0]}")
+ROOT=$(dirname "$(dirname "$SELF")")
+
+PLUGIN_DIR="$ROOT/lib/gstreamer-1.0"
+PLUGIN="$PLUGIN_DIR/libgstvideo4linux2.so"
+
+SYSTEM_DIR=/usr/lib/riscv64-linux-gnu/gstreamer-1.0
+DEVICE=/dev/video0
+
+die() {
+    printf '[ERROR] %s\n' "$*" >&2
+    exit 1
+}
+
+usage_error() {
+    printf '[ERROR] %s\n' "$*" >&2
+    exit 2
+}
+
+need() {
+    command -v "$1" >/dev/null 2>&1 ||
+        die "Required command unavailable: $1"
+}
+
+banner() {
+    printf '%s\n' \
+        'GROTAXE MVX' \
+        'RISC-V Hardware Decoder Compatibility Layer' \
+        "Version $VERSION"
+}
+
+help_text() {
+    banner
+
+    cat <<'HELP'
+
+USAGE
+    grotaxe-mvx [COMMAND] [OPTIONS]
+
+INFORMATION
+    --help            Show this help
+    --version         Show product version
+    --build-info      Show binary and ABI information
+
+DIAGNOSTICS
+    verify            Verify native plugin integrity
+    check             Check runtime compatibility
+    doctor            Show extended diagnostics
+    inspect           Inspect the hardware decoder
+
+EXECUTION
+    run -- COMMAND    Run a command with the MVX runtime
+
+TESTING
+    self-test INPUT REFERENCE
+                      Decode a short H.264 elementary stream
+                      and compare NV12 output byte-for-byte
+                      against a supplied reference.
+
+EXAMPLES
+    grotaxe-mvx check
+    grotaxe-mvx inspect
+    grotaxe-mvx run -- gst-inspect-1.0 v4l2h264dec
+
+SUPPORTED ENVIRONMENT
+    Linux riscv64 / LP64D
+    GStreamer 1.24.2
+    Compatible Linlon MVX hardware
+    H.264 / NV12 / MMAP
+
+Runtime configuration is process-local.
+System libraries are not replaced.
+
+HELP
+}
+
+verify_plugin() {
+
+    need sha256sum
+
+    test -f "$PLUGIN" ||
+        die "Native plugin missing"
+
+    local result actual
+
+    result=$(sha256sum -- "$PLUGIN") ||
+        die "Unable to hash native plugin"
+
+    actual=${result%% *}
+
+    test "$actual" = "$EXPECTED_SHA" ||
+        die "Native plugin checksum mismatch"
+
+    printf '[PASS] Plugin SHA256\n' >&2
+}
+
+build_info() {
+    banner
+
+    printf '%s\n' \
+        'Target architecture: riscv64' \
+        'Target ABI: LP64D' \
+        "GStreamer: $GST_VERSION" \
+        'Codec: H.264' \
+        'Output: NV12' \
+        'Memory mode: MMAP' \
+        "Plugin SHA256: $EXPECTED_SHA"
+
+    if command -v file >/dev/null 2>&1 &&
+       test -f "$PLUGIN"
+    then
+        file -b "$PLUGIN"
+    fi
+}
+
+prepare_runtime() {
+
+    test "$(id -u)" -ne 0 ||
+        die "Run as a regular user, not root"
+
+    test "$(uname -s)" = Linux ||
+        die "Linux is required"
+
+    test "$(uname -m)" = riscv64 ||
+        die "Unsupported architecture"
+
+    need gst-inspect-1.0
+    need sha256sum
+    need mktemp
+
+    verify_plugin
+
+    local version
+
+    version=$(
+        LC_ALL=C gst-inspect-1.0 --version |
+        awk '/^GStreamer / {print $2; exit}'
+    )
+
+    test "$version" = "$GST_VERSION" ||
+        die "Unsupported GStreamer version: $version"
+
+    test -d "$SYSTEM_DIR" ||
+        die "System GStreamer plugin directory unavailable"
+
+    test -c "$DEVICE" ||
+        die "Expected video device unavailable: $DEVICE"
+
+    test -r "$DEVICE" && test -w "$DEVICE" ||
+        die "Insufficient device permissions: $DEVICE"
+
+    case "$PLUGIN_DIR" in
+        *:*)
+            die "Plugin path must not contain a colon"
+            ;;
+    esac
+
+    local cache key
+
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/grotaxe-mvx"
+
+    case "$cache" in
+        /*) ;;
+        *) die "Cache path must be absolute" ;;
+    esac
+
+    local caller_umask
+    caller_umask=$(umask)
+
+    umask 077
+
+    mkdir -p -m 700 -- "$cache"
+
+    test ! -L "$cache" && test -O "$cache" ||
+        die "Invalid registry cache directory"
+
+    test "$(stat -c %a "$cache")" = 700 ||
+        die "Registry cache directory must have mode 700"
+
+    key=$(
+        printf '%s\n' \
+            "$PLUGIN" \
+            "$EXPECTED_SHA" \
+            "$GST_VERSION" \
+            "$SYSTEM_DIR" \
+            "$(uname -r)" |
+        sha256sum
+    )
+
+    key=${key%% *}
+
+    unset GST_REGISTRY_UPDATE
+    unset GST_REGISTRY_FORK
+    unset GST_PLUGIN_SCANNER
+    unset GST_PLUGIN_SCANNER_1_0
+    unset GST_PLUGIN_FEATURE_RANK
+
+    export GST_PLUGIN_PATH="$PLUGIN_DIR"
+    export GST_PLUGIN_PATH_1_0="$PLUGIN_DIR"
+
+    export GST_PLUGIN_SYSTEM_PATH="$SYSTEM_DIR"
+    export GST_PLUGIN_SYSTEM_PATH_1_0="$SYSTEM_DIR"
+
+    export GST_REGISTRY="$cache/registry-$key.bin"
+    export GST_REGISTRY_1_0="$GST_REGISTRY"
+
+    test ! -L "$GST_REGISTRY" ||
+        die "Unexpected registry symbolic link"
+
+    local report selected
+
+    report=$(
+        LC_ALL=C GST_DEBUG=0 \
+            gst-inspect-1.0 v4l2h264dec
+    ) || die "Hardware decoder registration unavailable"
+
+    selected=$(
+        printf '%s\n' "$report" |
+        awk '$1=="Filename" {print $2; exit}'
+    )
+
+    test -n "$selected" ||
+        die "Decoder plugin filename unavailable"
+
+    test "$(realpath -- "$selected")" = "$PLUGIN" ||
+        die "Unexpected decoder plugin selected"
+
+    # Restore the caller's file creation policy.
+    umask "$caller_umask"
+
+    printf '[PASS] Runtime compatibility\n' >&2
+}
+
+check_runtime() {
+
+    prepare_runtime
+
+    banner
+
+    printf '%s\n' \
+        '[PASS] Linux RISC-V64' \
+        "[PASS] GStreamer $GST_VERSION" \
+        "[PASS] Device access: $DEVICE" \
+        '[PASS] Hardware decoder registration' \
+        '[PASS] Process-local plugin selection'
+
+    printf 'Plugin: %s\n' "$PLUGIN"
+    printf 'Registry: %s\n' "$GST_REGISTRY"
+}
+
+doctor() {
+
+    check_runtime
+
+    printf '\n--- Platform ---\n'
+
+    uname -smr
+    getconf GNU_LIBC_VERSION
+
+    if test -r /etc/os-release; then
+        grep '^PRETTY_NAME=' /etc/os-release || true
+    fi
+
+    printf '\n--- Device ---\n'
+
+    ls -l "$DEVICE"
+    id
+
+    if test -r /sys/class/video4linux/video0/name; then
+        cat /sys/class/video4linux/video0/name
+    fi
+
+    printf '\n--- Runtime dependencies ---\n'
+
+    need ldd
+
+    local dependencies
+
+    dependencies=$(LC_ALL=C ldd -r "$PLUGIN" 2>&1) ||
+        die "Runtime dependency check failed"
+
+    printf '%s\n' "$dependencies"
+
+    if grep -Eiq 'not found|undefined symbol' \
+        <<< "$dependencies"
+    then
+        die "Unresolved runtime dependencies"
+    fi
+
+    printf '\n--- Memory ---\n'
+
+    grep -E \
+        '^(MemAvailable|CmaTotal|CmaFree):' \
+        /proc/meminfo || true
+
+    printf '\n--- Thermal sensors ---\n'
+
+    local zone
+
+    for zone in /sys/class/thermal/thermal_zone*; do
+        if test -r "$zone/temp" &&
+           test -r "$zone/type"
+        then
+            printf '%s: %s mC\n' \
+                "$(cat "$zone/type")" \
+                "$(cat "$zone/temp")"
+        fi
+    done
+
+    printf '\n--- Decoder ---\n'
+
+    gst-inspect-1.0 v4l2h264dec
+
+    printf '\n[PASS] Runtime diagnostics\n'
+}
+
+self_test() {
+
+    test "$#" -eq 2 ||
+        usage_error "self-test requires INPUT and REFERENCE"
+
+    local input reference
+
+    input=$(realpath -e -- "$1") ||
+        die "Input unavailable"
+
+    reference=$(realpath -e -- "$2") ||
+        die "Reference unavailable"
+
+    test -f "$input" && test -s "$input" ||
+        die "Invalid H.264 input"
+
+    test -f "$reference" && test -s "$reference" ||
+        die "Invalid NV12 reference"
+
+    need gst-launch-1.0
+    need timeout
+    need cmp
+
+    prepare_runtime
+
+    local free
+
+    free=$(awk '/^CmaFree:/ {print $2}' /proc/meminfo)
+
+    [[ "$free" =~ ^[0-9]+$ ]] ||
+        die "CMA telemetry unavailable"
+
+    test "$free" -ge 163840 ||
+        die "CMA headroom below self-test threshold"
+
+    local zone temperature sensors=0
+
+    for zone in /sys/class/thermal/thermal_zone*; do
+
+        if test -r "$zone/temp"; then
+
+            temperature=$(cat "$zone/temp")
+
+            [[ "$temperature" =~ ^-?[0-9]+$ ]] ||
+                die "Invalid thermal telemetry"
+
+            test "$temperature" -lt 85000 ||
+                die "Initial temperature exceeds test threshold"
+
+            sensors=$((sensors + 1))
+
+        fi
+
+    done
+
+    test "$sensors" -gt 0 ||
+        die "Thermal telemetry unavailable"
+
+    printf '[INFO] Decoding and verifying NV12 output\n'
+
+    if timeout -s INT -k 3s 30s \
+        gst-launch-1.0 -q \
+        filesrc location="$input" \
+        ! h264parse \
+        ! video/x-h264,stream-format=byte-stream,alignment=au \
+        ! v4l2h264dec \
+            output-io-mode=mmap \
+            capture-io-mode=mmap \
+        ! video/x-raw,format=NV12 \
+        ! fdsink fd=1 sync=false \
+        | cmp -- "$reference" -
+    then
+        printf '[PASS] Bit-exact NV12 output\n'
+        printf 'Verified bytes: %s\n' \
+            "$(stat -c %s "$reference")"
+    else
+        die "Hardware self-test failed"
+    fi
+}
+
+case "${1:---help}" in
+
+    --help|-h|help)
+        help_text
+        ;;
+
+    --version|-V)
+        printf 'GROTAXE MVX %s\n' "$VERSION"
+        ;;
+
+    --build-info)
+        build_info
+        ;;
+
+    verify)
+        verify_plugin
+        ;;
+
+    check)
+        check_runtime
+        ;;
+
+    doctor)
+        doctor
+        ;;
+
+    inspect)
+        prepare_runtime
+        exec gst-inspect-1.0 v4l2h264dec
+        ;;
+
+    run)
+        shift
+
+        if test "${1:-}" = --; then
+            shift
+        fi
+
+        test "$#" -gt 0 ||
+            usage_error "run requires a command"
+
+        prepare_runtime
+
+        exec "$@"
+        ;;
+
+    self-test)
+        shift
+        self_test "$@"
+        ;;
+
+    *)
+        usage_error "Unknown command: $1 (use --help)"
+        ;;
+
+esac

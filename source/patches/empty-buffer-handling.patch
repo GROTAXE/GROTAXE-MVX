@@ -1,0 +1,75 @@
+--- a/sys/v4l2/gstv4l2bufferpool.c
++++ b/sys/v4l2/gstv4l2bufferpool.c
+@@ -36,6 +36,7 @@
+ #include <unistd.h>
+ 
+ #include "gst/video/video.h"
++#include <gst/video/gstvideodecoder.h>
+ #include "gst/video/gstvideometa.h"
+ #include "gst/video/gstvideopool.h"
+ #include "gst/allocators/gstdmabuf.h"
+@@ -1246,6 +1247,9 @@
+   gint i;
+   gint old_buffer_state;
+ 
++  guint mvx_empty_count = 0;
++
++mvx_retry:
+   if ((res = gst_v4l2_buffer_pool_poll (pool, wait)) < GST_FLOW_OK)
+     goto poll_failed;
+ 
+@@ -1295,6 +1299,54 @@
+     GST_OBJECT_LOCK (pool);
+     pool->empty = TRUE;
+     GST_OBJECT_UNLOCK (pool);
++  }
++
++  /*
++   * GROTAXE MVX compatibility quirk:
++   * Recycle empty non-frame CAPTURE buffers before raw
++   * video memory is resized to the expected plane sizes.
++   *
++   * The deployed MVX ABI reports FRAME_PRESENT as
++   * 0x10000000. Keep this quirk restricted to the
++   * validated MMAP/NV12 decoder configuration.
++   */
++  if (wait && outstanding == NULL &&
++      !(old_buffer_state & BUFFER_STATE_OUTSTANDING) &&
++      obj->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++      obj->mode == GST_V4L2_IO_MMAP &&
++      GST_IS_VIDEO_DECODER (obj->element) &&
++      g_strcmp0 ((const gchar *) obj->vcap.driver, "mvx") == 0 &&
++      GST_VIDEO_INFO_FORMAT (&pool->caps_info) ==
++          GST_VIDEO_FORMAT_NV12 &&
++      pool->other_pool == NULL &&
++      group->n_mem == 2 &&
++      group->planes[0].bytesused == 0 &&
++      group->planes[1].bytesused == 0 &&
++      !(group->buffer.flags &
++          (0x10000000U | V4L2_BUF_FLAG_LAST | V4L2_BUF_FLAG_ERROR))) {
++
++    GST_INFO_OBJECT (pool,
++        "GROTAXE MVX: recycle empty CAPTURE buffer");
++
++    gst_v4l2_allocator_reset_group (pool->vallocator, group);
++
++    res = gst_v4l2_buffer_pool_qbuf (pool, outbuf, group, NULL);
++
++    if (res != GST_FLOW_OK) {
++      GST_BUFFER_POOL_CLASS (parent_class)->release_buffer (
++          GST_BUFFER_POOL_CAST (pool), outbuf);
++      return res;
++    }
++
++    outbuf = NULL;
++
++    if (++mvx_empty_count >= 64) {
++      GST_ERROR_OBJECT (pool,
++          "GROTAXE MVX: excessive empty CAPTURE buffers");
++      return GST_FLOW_ERROR;
++    }
++
++    goto mvx_retry;
+   }
+ 
+   timestamp = GST_TIMEVAL_TO_TIME (group->buffer.timestamp);

@@ -1,0 +1,127 @@
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -186,6 +186,8 @@
+   GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
+ 
+   GST_DEBUG_OBJECT (self, "Starting");
++
++  self->mvx_session_failed = FALSE;
+   self->mvx_initial_phase_done = FALSE;
+ 
+   gst_v4l2_object_unlock (self->v4l2output);
+@@ -372,6 +374,12 @@
+ 
+   GST_DEBUG_OBJECT (self, "Setting format: %" GST_PTR_FORMAT, state->caps);
+ 
++  if (self->mvx_session_failed) {
++    GST_ERROR_OBJECT (self,
++        "GROTAXE MVX: format change blocked after session failure");
++    return FALSE;
++  }
++
+   if (self->input_state && !dyn_resolution) {
+     gboolean mvx_reopen =
+         g_strcmp0 ((const gchar *)
+@@ -385,23 +393,35 @@
+       GST_DEBUG_OBJECT (self, "Compatible caps");
+       goto done;
+     }
+-    gst_video_codec_state_unref (self->input_state);
+-    self->input_state = NULL;
++    if (!mvx_reopen) {
++      gst_video_codec_state_unref (self->input_state);
++      self->input_state = NULL;
++    }
+ 
+     if (mvx_reopen &&
+         (self->v4l2output->mode != GST_V4L2_IO_MMAP ||
+          self->v4l2capture->mode != GST_V4L2_IO_MMAP)) {
+       GST_ERROR_OBJECT (self,
+           "GROTAXE MVX: session reset requires MMAP queues");
+-      return FALSE;
++      goto mvx_session_failure;
+     }
+ 
+     drain_ret = gst_v4l2_video_dec_finish (decoder);
+ 
+-    if (mvx_reopen && drain_ret != GST_FLOW_OK) {
+-      GST_ERROR_OBJECT (self,
+-          "GROTAXE MVX: session reset refused after failed drain");
+-      return FALSE;
++    if (mvx_reopen) {
++      GST_INFO_OBJECT (self,
++          "GROTAXE MVX: drain result=%s (%d)",
++          gst_flow_get_name (drain_ret), drain_ret);
++
++      if (drain_ret != GST_FLOW_OK &&
++          drain_ret != GST_V4L2_FLOW_LAST_BUFFER) {
++        GST_ERROR_OBJECT (self,
++            "GROTAXE MVX: session reset refused after failed drain");
++        goto mvx_session_failure;
++      }
++
++      GST_INFO_OBJECT (self,
++          "GROTAXE MVX: drain accepted");
+     }
+ 
+     gst_v4l2_object_stop (self->v4l2output);
+@@ -431,8 +451,13 @@
+ 
+     gst_v4l2_object_stop (self->v4l2capture);
+ 
+-    if (mvx_reopen && !mvx_reopen_session (decoder))
+-      return FALSE;
++    if (mvx_reopen) {
++      if (!mvx_reopen_session (decoder))
++        goto mvx_session_failure;
++
++      gst_video_codec_state_unref (self->input_state);
++      self->input_state = NULL;
++    }
+ 
+     self->output_flow = GST_FLOW_OK;
+   }
+@@ -448,6 +473,15 @@
+ 
+ done:
+   return ret;
++
++mvx_session_failure:
++  self->mvx_session_failed = TRUE;
++
++  GST_ELEMENT_ERROR (self, RESOURCE, FAILED,
++      ("GROTAXE MVX: hardware session transition failed"),
++      ("Decoder requires a normal stop before reuse"));
++
++  return FALSE;
+ }
+ 
+ static gboolean
+@@ -773,6 +807,17 @@
+       counter++;
+       gst_video_decoder_drop_frame (decoder, frame);
+     }
++    if (g_strcmp0 ((const gchar *)
++            self->v4l2output->vcap.driver, "mvx") == 0 &&
++        self->v4l2output->fmtdesc &&
++        self->v4l2output->fmtdesc->pixelformat ==
++            V4L2_PIX_FMT_H264) {
++      GST_ERROR_OBJECT (self,
++          "GROTAXE MVX: %d frames left undrained", counter);
++
++      ret = GST_FLOW_ERROR;
++    }
++
+     if (self->output_flow == GST_FLOW_OK) {
+       g_warning ("%s: %i frames %u-%u left undrained after CMD_STOP, "
+           "eos sent too early: bug in decoder -- please file a bug",
+--- a/sys/v4l2/gstv4l2videodec.h
++++ b/sys/v4l2/gstv4l2videodec.h
+@@ -67,6 +67,7 @@
+   gboolean wait_for_source_change;
+   gboolean draining;
+   gboolean mvx_initial_phase_done;
++  gboolean mvx_session_failed;
+ 
+   /* Capabilities */
+   gboolean supports_source_change;
